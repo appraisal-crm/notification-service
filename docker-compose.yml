@@ -61,6 +61,7 @@ services:
       KAFKA_BROKERS: kafka:9092
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-appraisal}
+      APPRAISER_EMAILS: ${APPRAISER_EMAILS-test-appraiser@example.com}
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
       SMTP_FROM: noreply@appraisal-crm.ru

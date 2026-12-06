@@ -62,7 +62,7 @@ func (h *Handler) GetByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if n.RecipientID != nil && *n.RecipientID != userID {
+	if n.RecipientID == nil || *n.RecipientID != userID {
 		httputil.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}

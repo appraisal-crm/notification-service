@@ -44,8 +44,10 @@ type RequestCreatedData struct {
 
 // RequestStatusChangedData is the payload for request.status_changed.
 type RequestStatusChangedData struct {
-	OldStatus string `json:"old_status"`
-	NewStatus string `json:"new_status"`
+	ClientEmail string    `json:"client_email,omitempty"`
+	ClientID    uuid.UUID `json:"client_id"`
+	OldStatus   string    `json:"old_status"`
+	NewStatus   string    `json:"new_status"`
 }
 
 // InspectCompletedData is the payload for inspect.completed.
