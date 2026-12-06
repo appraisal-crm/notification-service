@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"mime"
+	"net"
 	"net/smtp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,7 +73,7 @@ func (s *SMTPSender) Send(ctx context.Context, n *domain.Notification) error {
 	msg.WriteString("\r\n")
 	msg.WriteString(n.Body)
 
-	addr := fmt.Sprintf("%s:%d", s.host, s.port)
+	addr := net.JoinHostPort(s.host, strconv.Itoa(s.port))
 
 	slog.InfoContext(ctx, "sending email via SMTP",
 		"to", to,
@@ -79,39 +81,42 @@ func (s *SMTPSender) Send(ctx context.Context, n *domain.Notification) error {
 		"smtp_addr", addr,
 	)
 
-	// Direct send for SSL (port 465) vs standard SMTP (port 25, 587, 1025)
+	return s.send(ctx, addr, to, []byte(msg.String()))
+}
+
+func (s *SMTPSender) send(ctx context.Context, addr, to string, body []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	dialer := &net.Dialer{}
+	tlsConfig := &tls.Config{ServerName: s.host, MinVersion: tls.VersionTLS12}
+
+	var conn net.Conn
+	var err error
 	if s.port == 465 {
-		return s.sendSSL(addr, to, []byte(msg.String()))
+		secureDialer := tls.Dialer{NetDialer: dialer, Config: tlsConfig}
+		conn, err = secureDialer.DialContext(ctx, "tcp", addr)
+	} else {
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
-
-	return s.sendStandard(addr, to, []byte(msg.String()))
-}
-
-func (s *SMTPSender) sendStandard(addr, to string, body []byte) error {
-	var auth smtp.Auth
-	if s.user != "" && s.password != "" {
-		auth = smtp.PlainAuth("", s.user, s.password, s.host)
-	}
-
-	return smtp.SendMail(addr, auth, s.from, []string{to}, body)
-}
-
-func (s *SMTPSender) sendSSL(addr, to string, body []byte) error {
-	tlsConfig := &tls.Config{
-		ServerName: s.host,
-	}
-
-	conn, err := tls.Dial("tcp", addr, tlsConfig)
 	if err != nil {
-		return fmt.Errorf("tls dial failed: %w", err)
+		return fmt.Errorf("smtp connection failed: %w", err)
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
 	client, err := smtp.NewClient(conn, s.host)
 	if err != nil {
 		return fmt.Errorf("smtp client creation failed: %w", err)
 	}
 	defer client.Close()
+	if s.port != 465 {
+		if ok, _ := client.Extension("STARTTLS"); ok {
+			if err := client.StartTLS(tlsConfig); err != nil {
+				return fmt.Errorf("smtp STARTTLS failed: %w", err)
+			}
+		}
+	}
 
 	if s.user != "" && s.password != "" {
 		auth := smtp.PlainAuth("", s.user, s.password, s.host)
