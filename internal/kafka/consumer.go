@@ -5,16 +5,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
+	"time"
 
 	"github.com/appraisal-crm/notification-service/internal/domain"
 	"github.com/google/uuid"
 	"github.com/segmentio/kafka-go"
 )
 
-// Deduplicator checks and marks event IDs for idempotent consumption.
+// Deduplicator records completed event handling.
 type Deduplicator interface {
 	Seen(ctx context.Context, eventID string) (bool, error)
-	Forget(ctx context.Context, eventID string) error
+	Mark(ctx context.Context, eventID string) error
 }
 
 // EventDispatcher processes consumed domain events.
@@ -24,10 +26,11 @@ type EventDispatcher interface {
 
 // Consumer consumes messages from a Kafka topic and routes them to the dispatcher.
 type Consumer struct {
-	reader *kafka.Reader
-	dedup  Deduplicator
-	svc    EventDispatcher
-	topic  string
+	degraded atomic.Bool
+	reader   *kafka.Reader
+	dedup    Deduplicator
+	svc      EventDispatcher
+	topic    string
 }
 
 func NewConsumer(brokers []string, groupID, topic string, dedup Deduplicator, svc EventDispatcher) *Consumer {
@@ -43,29 +46,48 @@ func NewConsumer(brokers []string, groupID, topic string, dedup Deduplicator, sv
 	}
 }
 
-// Run consumes messages in a blocking loop until ctx is cancelled.
+// Run retries transient fetch, processing and commit errors in place. In
+// particular, it does not fetch another message while a delivery is pending.
 func (c *Consumer) Run(ctx context.Context) error {
-	for {
-		m, err := c.reader.FetchMessage(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil // Shutting down gracefully
-			}
+	for ctx.Err() == nil {
+		var m kafka.Message
+		if !c.retry(ctx, "fetch", func() error {
+			var err error
+			m, err = c.reader.FetchMessage(ctx)
 			return err
+		}) {
+			break
 		}
-
-		if err := c.process(ctx, m); err != nil {
-			slog.ErrorContext(ctx, "consumer stopping after processing error", "error", err, "topic", c.topic)
-			return err
+		if !c.retry(ctx, "process", func() error { return c.process(ctx, m) }) {
+			break
 		}
-
-		if err := c.reader.CommitMessages(ctx, m); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
+		if !c.retry(ctx, "commit", func() error { return c.reader.CommitMessages(ctx, m) }) {
+			break
 		}
+		c.degraded.Store(false)
 	}
+	return nil
+}
+
+func (c *Consumer) retry(ctx context.Context, operation string, fn func() error) bool {
+	delay := time.Second
+	for ctx.Err() == nil {
+		if err := fn(); err == nil {
+			return true
+		} else if ctx.Err() == nil {
+			c.degraded.Store(true)
+			slog.WarnContext(ctx, "retrying Kafka operation", "operation", operation, "error", err, "delay", delay)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+		delay = min(2*delay, 30*time.Second)
+	}
+	return false
 }
 
 func (c *Consumer) process(ctx context.Context, m kafka.Message) error {
@@ -90,15 +112,20 @@ func (c *Consumer) process(ctx context.Context, m kafka.Message) error {
 	}
 
 	if err := c.svc.DispatchEvent(ctx, env); err != nil {
-		// Undo dedup mark so redelivery will re-process this event
-		if ferr := c.dedup.Forget(ctx, env.EventID.String()); ferr != nil {
-			slog.ErrorContext(ctx, "failed to forget dedup key", "error", ferr, "event_id", env.EventID)
-		}
 		return fmt.Errorf("dispatch event %s: %w", env.EventType, err)
+	}
+
+	if err := c.dedup.Mark(ctx, env.EventID.String()); err != nil {
+		return fmt.Errorf("mark event processed: %w", err)
 	}
 
 	slog.InfoContext(ctx, "processed Kafka domain event", "event_type", env.EventType, "event_id", env.EventID, "request_id", env.RequestID)
 	return nil
+}
+
+// Degraded reports whether the last delivery is being retried.
+func (c *Consumer) Degraded() bool {
+	return c.degraded.Load()
 }
 
 func (c *Consumer) Close() error {
