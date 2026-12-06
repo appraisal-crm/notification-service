@@ -26,6 +26,7 @@ type Config struct {
 	SMTPPassword       string
 	SMTPFrom           string
 	SMTPEnabled        bool
+	AppraiserEmails    string
 	ClientPortalURL    string
 	OfficePortalURL    string
 }
@@ -54,6 +55,7 @@ func Load() *Config {
 		SMTPUser:           getEnv("SMTP_USER", ""),
 		SMTPPassword:       getEnv("SMTP_PASSWORD", ""),
 		SMTPFrom:           getEnv("SMTP_FROM", "noreply@appraisal-crm.ru"),
+		AppraiserEmails:    os.Getenv("APPRAISER_EMAILS"),
 		SMTPEnabled:        getBoolEnv("SMTP_ENABLED", true),
 		ClientPortalURL:    getEnv("CLIENT_PORTAL_URL", "http://localhost:5173"),
 		OfficePortalURL:    getEnv("OFFICE_PORTAL_URL", "http://localhost:5174"),

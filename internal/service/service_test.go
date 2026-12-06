@@ -31,7 +31,9 @@ func (m *mockRepository) Create(ctx context.Context, n *domain.Notification) err
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	copied := *n
-	m.notifications[n.ID] = &copied
+	if _, exists := m.notifications[n.ID]; !exists {
+		m.notifications[n.ID] = &copied
+	}
 	return nil
 }
 
@@ -170,7 +172,7 @@ func TestService_HandleRequestCreated_SenderFailure(t *testing.T) {
 	}
 
 	err := svc.DispatchEvent(ctx, env)
-	require.NoError(t, err) // Dispatch should log error and not crash
+	require.Error(t, err)
 
 	list, _ := repo.ListByRecipient(ctx, clientID)
 	require.Len(t, list, 1)
@@ -182,7 +184,9 @@ func TestService_HandleStatusChanged_InspectionScheduled(t *testing.T) {
 	ctx := context.Background()
 
 	reqID := uuid.New()
+	clientID := uuid.New()
 	dataBytes, _ := json.Marshal(domain.RequestStatusChangedData{
+		ClientID:  clientID,
 		OldStatus: "in_progress",
 		NewStatus: "inspection_scheduled",
 	})
@@ -197,7 +201,9 @@ func TestService_HandleStatusChanged_InspectionScheduled(t *testing.T) {
 	err := svc.DispatchEvent(ctx, env)
 	require.NoError(t, err)
 
-	assert.Len(t, repo.notifications, 1)
+	list, err := repo.ListByRecipient(ctx, clientID)
+	require.NoError(t, err)
+	assert.Len(t, list, 1)
 }
 
 func TestService_MarkAsRead(t *testing.T) {

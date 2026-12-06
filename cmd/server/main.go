@@ -78,7 +78,8 @@ func main() {
 	)
 
 	repo := repository.NewPostgresRepository(db)
-	svc := service.NewNotificationService(repo, emailSender, renderer, cfg.ClientPortalURL, cfg.OfficePortalURL)
+	svc := service.NewNotificationService(repo, emailSender, renderer, cfg.ClientPortalURL, cfg.OfficePortalURL,
+		strings.FieldsFunc(cfg.AppraiserEmails, func(r rune) bool { return r == ',' })...)
 
 	allowedOrigins := strings.Split(cfg.AllowedOrigins, ",")
 	router := handler.NewRouter(svc, db, jwks, allowedOrigins)

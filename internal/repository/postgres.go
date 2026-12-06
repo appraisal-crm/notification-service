@@ -23,6 +23,7 @@ func (r *postgresRepository) Create(ctx context.Context, n *domain.Notification)
 	query := `
 		INSERT INTO notifications (id, recipient_id, channel, recipient_address, event_type, request_id, subject, body, status, created_at, updated_at, sent_at, read_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		ON CONFLICT (id) DO NOTHING
 	`
 	_, err := r.db.Exec(ctx, query,
 		n.ID,
